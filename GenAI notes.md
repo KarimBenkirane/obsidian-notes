@@ -13,6 +13,7 @@ One MCP Client cannot talk to multiple MCP Servers; if we want to connect to mul
 When we say MCP (Model Context Protocol) uses **stdio** (Standard Input/Output), it means ==**your AI app launches the MCP server in the background on your own computer and talks to it by passing text directly through the program's input and output pipes**
 , rather than over the internet or a local network port==.
 Also MCP is a Protocol!
+In the classical LangChain workflow we are running the tasks inside the App itself; but when using MCP the execution is done inside the MCP Server, so this decoupling is very useful.
 
 
 **For MCP connection:**
