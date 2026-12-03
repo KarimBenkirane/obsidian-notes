@@ -14,6 +14,7 @@ When we say MCP (Model Context Protocol) uses **stdio** (Standard Input/Output),
 , rather than over the internet or a local network port==.
 Also MCP is a Protocol!
 In the classical LangChain workflow we are running the tasks inside the App itself; but when using MCP the execution is done inside the MCP Server, so this decoupling is very useful.
+MCP Servers can be local or on the cloud
 
 
 **For MCP connection:**
