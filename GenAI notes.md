@@ -9,6 +9,7 @@ But there's a crucial distinction: 
 MCP does not make decisions, manage the agent loop, or perform model inference. 
 It standardizes communication between the application and external systems. 
 REST is a standardized style for exposing backend APIs. MCP is a protocol designed for exposing tools and other capabilities to AI applications.
+One MCP Client cannot talk to multiple MCP Servers; if we want to connect to multiple MCP Servers, we would need multiple MCP Clients as well.
 
 
 **For MCP connection:**
