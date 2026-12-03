@@ -10,6 +10,9 @@ MCP does not make decisions, manage the agent loop, or perform model inference.Â
 It standardizes communication between the application and external systems.Â 
 REST is a standardized style for exposing backend APIs. MCP is a protocol designed for exposing tools and other capabilities to AI applications.
 One MCP Client cannot talk to multiple MCP Servers; if we want to connect to multiple MCP Servers, we would need multiple MCP Clients as well.
+When we say MCP (Model Context Protocol) uses **stdio** (Standard Input/Output), it means ==**your AI app launches the MCP server in the background on your own computer and talks to it by passing text directly through the program's input and output pipes**
+, rather than over the internet or a local network port==.
+Also MCP is a Protocol!
 
 
 **For MCP connection:**
