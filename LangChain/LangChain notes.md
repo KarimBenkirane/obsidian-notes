@@ -280,4 +280,110 @@ Parce que **le serveur a fait l'équivalent de ton `ingestion.py` à l'avance** 
 ## À retenir en une phrase
 
 > **mcpdoc fait choisir la page au LLM. Le serveur officiel fait trouver les bons passages par un moteur de recherche. C'est la même logique que ton retriever.**
-cau
+
+Un modèle multimodal comprend plusieurs types de données (texte, images, audio, vidéo, PDF…) et pas seulement du texte. Par exemple, tu peux lui envoyer une capture d'écran et lui poser une question dessus.
+
+---
+## Partie 1 : la vidéo, expliquée simplement
+
+### Le problème de départ
+Un LLM ne peut lire qu'une quantité limitée de texte d'un coup. Imagine un bureau : tu peux y poser des documents, mais il a une taille fixe. Au-delà, plus rien ne rentre et l'API répond par une erreur (« trop de tokens »).
+
+Un **token**, c'est un morceau de mot. Pour simplifier, la vidéo dit qu'un token correspond à un mot (en réalité, c'est plutôt ¾ de mot en anglais).
+
+L'exemple de la vidéo : tu as **beaucoup de documents** et tu veux un **résumé global**. S'ils ne tiennent pas tous sur le bureau, comment faire ? La vidéo présente trois méthodes.
+
+### Méthode 1 : « Stuff » (bourrer)
+Tu poses **tous les documents d'un coup** sur le bureau et tu demandes un résumé.
+- ✅ Simple, **un seul appel** au LLM, et **rien n'est perdu** puisque le modèle voit tout.
+- ❌ Dès qu'il y a beaucoup de documents, **ça ne rentre plus**.
+
+### Méthode 2 : « Map-Reduce » (diviser, puis rassembler)
+Tu fais comme un chef d'équipe :
+1. **Map** : tu donnes **un document à chaque stagiaire**, qui en fait un petit résumé. Ils travaillent **tous en même temps**.
+2. **Reduce** : tu prends tous les petits résumés et tu en fais **un résumé final**.
+- ✅ Ça marche avec **des milliers de documents**, et c'est **rapide** grâce au travail en parallèle.
+- ❌ **Beaucoup d'appels**, donc **cher**. Et chaque résumé intermédiaire **perd des détails** : si un détail important a été jugé secondaire dans un petit résumé, il a disparu au moment du résumé final.
+
+### Méthode 3 : « Refine » (affiner au fur et à mesure)
+Tu fais comme quelqu'un qui lit un livre chapitre par chapitre en tenant un résumé :
+1. Tu lis le document 1 et tu écris un résumé.
+2. Tu lis le document 2 **avec ton résumé en main**, et tu mets le résumé à jour.
+3. Et ainsi de suite jusqu'au dernier document.
+
+(La vidéo le compare à la fonction `foldl` en programmation, qui parcourt une liste en accumulant un résultat. Par exemple, 1×1=1, puis 1×2=2, puis 2×3=6, puis 6×4=24.)
+- ✅ Il y a un **fil conducteur** : chaque étape tient compte de ce qui précède.
+- ❌ **Lent**, parce qu'il faut attendre chaque étape avant la suivante (rien en parallèle), et **beaucoup d'appels**.
+
+### Est-ce encore utile en 2026 ?
+
+**Ce qui a vieilli** (la vidéo date de 2023) :
+- Elle dit que la plupart des LLM lisent **4 000 tokens** et présente les **100 000 tokens** d'Anthropic comme une révolution. Aujourd'hui, on est entre **200 000 et plus d'un million de tokens**. Le bureau est devenu immense.
+- Le code montré (`load_summarize_chain`) est **obsolète**. Il a été rangé dans `langchain-classic`, l'ancienne version de LangChain.
+
+**Ce qui reste valable, ce sont les idées :**
+
+| Méthode        | Aujourd'hui                                                                                                                                                                                                                                                                                                           |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Stuff**      | **C'est devenu la méthode par défaut** : des dizaines de documents tiennent maintenant d'un coup. Et grâce au **prompt caching** (le fournisseur garde en mémoire un contexte déjà envoyé), le renvoyer coûte beaucoup moins cher.                                                                                    |
+| **Map-Reduce** | **Toujours très utile** pour les **très gros volumes** et pour aller vite. On le fait maintenant avec **LangGraph** (une fonction appelée `Send` lance les tâches en parallèle) ou avec les **sous-agents** d'un deep agent : chaque sous-agent est un stagiaire qui traite son morceau et rend un résultat condensé. |
+| **Refine**     | **Presque plus utilisé** : trop lent, et les grands contextes l'ont rendu inutile dans la plupart des cas.                                                                                                                                                                                                            |
+
+**⚠️ Attention :** ce n'est pas parce que tout **rentre** qu'il faut tout **mettre**. Sur un bureau trop encombré, le modèle **travaille moins bien** : il a tendance à rater les informations noyées au milieu. On appelle ça le ***context rot*** ou ***lost in the middle***. Les techniques modernes cherchent donc à garder le bureau **rangé** :
+- le **RAG** : on ne pose que les passages utiles, trouvés par une recherche ;
+- le **filesystem des deep agents** : on range des choses dans des fichiers et on les ressort au besoin ;
+- le **`SummarizationMiddleware`** : quand la conversation devient trop longue, on la résume. C'est l'héritier direct des méthodes de la vidéo, appliqué à la conversation de l'agent.
+
+**À retenir :** le problème n'est plus « ça ne rentre pas » mais « comment garder un contexte **utile** et **pas trop cher** ». Le stuff est devenu la méthode par défaut, le map-reduce continue sous forme de LangGraph et de sous-agents, et le refine est quasiment abandonné.
+
+---
+
+## Partie 2 : le context window, enfin clair
+
+Tes trois impressions sont **toutes vraies**. Ce sont trois faces de la même chose. Il suffit de comprendre un seul fait.
+
+### Le fait clé : le LLM n'a aucune mémoire
+Un LLM est **amnésique**. Entre deux appels, il oublie **tout**. Il n'existe pas de « conversation » côté modèle : chaque appel est indépendant.
+
+### 1. Le context window, c'est la limite d'UN SEUL appel
+C'est la définition exacte : le **nombre maximum de tokens qu'un seul appel peut contenir**. C'est la taille du bureau pour **une** séance de travail.
+
+### 2. Il contient la question ET la réponse
+Pendant cet appel, le modèle doit faire tenir sur le bureau :
+- **ce que tu envoies** (instructions + historique + documents + ta question) ;
+- **et ce qu'il écrit** en réponse, parce qu'il écrit sa réponse sur le même bureau, mot par mot.
+
+```
+┌────────────── context window (ex : 200 000 tokens) ──────────────┐
+│  ENTRÉE : system prompt + historique + documents + question       │  RÉPONSE  │
+└───────────────────────────────────────────────────────────────────┘
+```
+Comme le dit la vidéo, peu importe la répartition (longue question et réponse courte, ou l'inverse) tant que **le total** tient.
+
+Il existe aussi une **limite séparée pour la réponse** (*max output tokens*, par exemple 64 000). Même avec un énorme bureau, le modèle ne peut pas écrire une réponse plus longue que ça.
+
+### 3. Pourquoi Claude Code a une limite « sur plusieurs calls »
+Puisque le modèle est amnésique, comment se souvient-il de la conversation ? **Le harness lui renvoie TOUT l'historique à chaque appel.**
+
+```
+Appel 1 :  [system] + [ta question 1]                                              → réponse 1
+Appel 2 :  [system] + [question 1 + réponse 1] + [question 2]                      → réponse 2
+Appel 3 :  [system] + [Q1 + R1 + Q2 + R2 + résultats d'outils...] + [question 3]   → réponse 3
+                       └──────── ça grossit à chaque tour ────────┘
+```
+
+Dans un agent comme Claude Code, il y a en plus **plein d'appels internes** pour un seul de tes messages : lire un fichier, lancer une commande, chercher dans la doc… Chaque résultat d'outil s'ajoute à l'historique.
+
+Donc la limite n'est pas cumulée sur plusieurs appels. C'est **toujours la limite d'un seul appel**, mais **cet appel contient toute la conversation**. Quand l'historique devient trop gros pour tenir dans un appel, Claude Code doit **compacter** : il résume la conversation pour libérer de la place. C'est exactement le `SummarizationMiddleware`. Tu peux voir le remplissage avec `/context`, et forcer la compaction avec `/compact`.
+
+### ⚠️ Ne pas confondre avec les limites d'usage
+Dans Claude Code, tu peux aussi rencontrer une **autre** limite : un message du type « limite atteinte, réessayez dans X heures ». Celle-là n'a **rien à voir** avec le context window. C'est un **quota d'abonnement** : combien tu as le droit de consommer sur une période. Elle se remet à zéro avec le temps, alors que le context window se libère en compactant ou en démarrant une nouvelle conversation.
+
+### Récap
+
+| Ce que tu as entendu                                | Ce que ça veut dire                                                                                               |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| « Le context window d'un appel »                    | ✅ La définition exacte : la limite d'**un** appel                                                                 |
+| « Il contient la question et la réponse »           | ✅ L'entrée **+** la sortie doivent tenir ensemble dans cet appel                                                  |
+| « Une limite sur plusieurs calls dans Claude Code » | ✅ C'est la même limite, mais chaque appel **renvoie tout l'historique**, qui grossit jusqu'à saturer → compaction |
+| « Limite atteinte, revenez plus tard »              | ❌ Pas le context window : c'est un **quota d'usage** de l'abonnement                                              |

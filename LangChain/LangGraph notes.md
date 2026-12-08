@@ -255,10 +255,6 @@ Le nombre d'itérations et les outils appelés ne sont pas connus à l'avance. C
 **Règle simple :** si c'est toi (le code) qui décides de l'étape suivante, c'est un workflow. Si c'est le LLM, c'est un agent. LangGraph sert à construire l'un comme l'autre, et souvent un mélange des deux.
 
 ---
-Voici tes notes mises à jour :
-
----
-
 **Un MCP donne des capacités à l'agent. Un skill lui donne un savoir-faire.**
 
 |                      | **MCP**                                                                                                         | **Skill**                                                                                      |
@@ -286,5 +282,49 @@ Avec le même modèle et le même serveur MCP, le coût en contexte change selon
 **Présence ≠ usage :** la progressive disclosure réduit le coût de *présence*, pas le coût d'*usage*. Chaque appel MCP ramène des résultats qui restent dans le contexte, et un skill lu entre entièrement dans le contexte.
 
 **Ils se complètent :** un skill dit souvent *quand et comment* utiliser des outils, y compris des outils MCP. Par exemple, un skill « rapport client » explique la méthode et s'appuie sur un MCP CRM pour récupérer les données.
+
+---
+**Un middleware, c'est du code qui s'intercale dans la boucle de l'agent pour l'observer ou la modifier, sans toucher à la boucle elle-même.**
+
+C'est le mécanisme qui transforme `create_agent` (la boucle nue) en harness complet. `create_deep_agent`, c'est essentiellement `create_agent` + une pile de middlewares.
+
+**Où il s'accroche (les hooks) :**
+
+```
+before_agent ─→ [ before_model ─→ wrap_model_call(LLM) ─→ after_model ─→ wrap_tool_call(tools) ] ×N ─→ after_agent
+                 └──────────────────────────── boucle agent ────────────────────────────┘
+```
+
+| Hook                           | Quand                                | Exemple d'usage                                                                   |
+| ------------------------------ | ------------------------------------ | --------------------------------------------------------------------------------- |
+| `before_agent` / `after_agent` | Une fois, au début / à la fin        | Charger de la mémoire, sauvegarder un résultat                                    |
+| `before_model`                 | Avant chaque appel au LLM            | Résumer l'historique s'il est trop long                                           |
+| `wrap_model_call`              | **Autour** de l'appel LLM            | Changer de modèle, filtrer les outils envoyés, modifier le prompt, retry/fallback |
+| `after_model`                  | Après la réponse du LLM              | Bloquer un tool call pour validation humaine                                      |
+| `wrap_tool_call`               | **Autour** de l'exécution d'un outil | Retry, gestion d'erreurs, logs                                                    |
+
+Un middleware peut aussi **ajouter des outils** et **ajouter des champs à l'état** de l'agent (par exemple la todo list).
+
+**Middlewares fournis par LangChain (exemples) :**
+- `SummarizationMiddleware` : résume l'historique quand le contexte devient trop long
+- `HumanInTheLoopMiddleware` : met l'agent en pause pour valider certains tool calls
+- `ModelCallLimitMiddleware` / `ToolCallLimitMiddleware` : limitent le nombre d'appels
+- `ModelFallbackMiddleware` : bascule sur un autre modèle en cas d'erreur
+- `PIIMiddleware` : masque les données personnelles
+- `LLMToolSelectorMiddleware` : un petit LLM choisit les outils pertinents avant l'appel principal. **C'est une réponse au problème des 50 tools MCP.**
+
+**La pile de `create_deep_agent` :**
+
+| Middleware                | Ce qu'il apporte                                      |
+| ------------------------- | ----------------------------------------------------- |
+| `TodoListMiddleware`      | L'outil `write_todos` (planning)                      |
+| `FilesystemMiddleware`    | `ls`, `read_file`, `write_file`, `edit_file`          |
+| `SubAgentMiddleware`      | L'outil `task` (sous-agents)                          |
+| `SkillsMiddleware`        | Injecte noms + descriptions des skills dans le prompt |
+| `SummarizationMiddleware` | Compaction du contexte                                |
+
+**À retenir :** les tools donnent des capacités au LLM, et les middlewares contrôlent **ce que le LLM voit et ce qui se passe autour de lui**. C'est la couche où se fait le *harness engineering*.
+
+Aussi grâce au middleware on peut choisir le modèle le plus adapté pour une tâche etc etc.
 
 ---
