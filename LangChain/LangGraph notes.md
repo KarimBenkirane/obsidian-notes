@@ -255,19 +255,36 @@ Le nombre d'itérations et les outils appelés ne sont pas connus à l'avance. C
 **Règle simple :** si c'est toi (le code) qui décides de l'étape suivante, c'est un workflow. Si c'est le LLM, c'est un agent. LangGraph sert à construire l'un comme l'autre, et souvent un mélange des deux.
 
 ---
+Voici tes notes mises à jour :
+
+---
+
 **Un MCP donne des capacités à l'agent. Un skill lui donne un savoir-faire.**
 
-|                      | **MCP**                                                                 | **Skill**                                                                                      |
-| -------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| **C'est quoi**       | Un **serveur** qui expose des outils (et des données)                   | Un **dossier** avec un `SKILL.md` : des instructions en markdown, plus des fichiers optionnels |
-| **Ça apporte**       | Des **actions** : interroger une base, envoyer un mail, appeler une API | Une **méthode** : comment faire une revue SQL, rédiger un rapport, suivre une procédure        |
-| **Le modèle voit**   | La définition complète de chaque outil, **à chaque appel**              | Seulement **le nom et la description**, jusqu'à ce qu'il en ait besoin                         |
-| **Activation**       | Le LLM fait un **tool call** vers l'outil                               | Le LLM fait un **`read_file`** sur le `SKILL.md`                                               |
-| **Coût en contexte** | Élevé : beaucoup d'outils remplissent vite la fenêtre                   | Très faible tant que le skill n'est pas utilisé                                                |
-| **Exécution**        | Du code tourne côté serveur                                             | Rien ne s'exécute : c'est du texte que le modèle suit                                          |
+|                      | **MCP**                                                                                                         | **Skill**                                                                                      |
+| -------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| **C'est quoi**       | Un **serveur** qui expose des outils (et des données)                                                           | Un **dossier** avec un `SKILL.md` : des instructions en markdown, plus des fichiers optionnels |
+| **Ça apporte**       | Des **actions** : interroger une base, envoyer un mail, appeler une API                                         | Une **méthode** : comment faire une revue SQL, rédiger un rapport, suivre une procédure        |
+| **Le modèle voit**   | Par défaut, la définition complète de chaque outil, **à chaque appel** (voir ci-dessous : ça dépend du harness) | Seulement **le nom et la description**, jusqu'à ce qu'il en ait besoin                         |
+| **Activation**       | Le LLM fait un **tool call** vers l'outil                                                                       | Le LLM fait un **`read_file`** sur le `SKILL.md`                                               |
+| **Coût en contexte** | Élevé : beaucoup d'outils remplissent vite la fenêtre                                                           | Très faible tant que le skill n'est pas utilisé                                                |
+| **Exécution**        | Du code tourne côté serveur                                                                                     | Rien ne s'exécute : c'est du texte que le modèle suit                                          |
 
 **Point commun :** dans les deux cas, c'est **le LLM qui décide** de s'en servir, en lisant des descriptions.
 
 **Pourquoi les skills sont si intéressants :** on peut en avoir des dizaines pour presque rien en contexte, alors que 50 tools MCP remplissent vite la fenêtre. Certains harness, dont Claude Code, chargent d'ailleurs les tools MCP à la demande pour cette raison.
 
+**Ce qui est envoyé au modèle dépend du harness, pas du protocole MCP :**
+
+| Harness                                                                                     | Tools MCP                                                                                                |
+| ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| **LangChain / deepagents** (`create_agent`, `create_deep_agent` + `langchain-mcp-adapters`) | **Tout est envoyé** : définitions complètes de tous les outils, à chaque appel (comportement par défaut) |
+| **Claude Code**                                                                             | **Chargement à la demande** : seulement les noms au départ, la définition complète quand l'outil sert    |
+
+Avec le même modèle et le même serveur MCP, le coût en contexte change selon le harness. Pour avoir le chargement à la demande dans ton propre agent LangChain, il faut le coder toi-même, par exemple avec un middleware qui filtre les outils ou un outil de recherche qui charge les définitions à la demande.
+
+**Présence ≠ usage :** la progressive disclosure réduit le coût de *présence*, pas le coût d'*usage*. Chaque appel MCP ramène des résultats qui restent dans le contexte, et un skill lu entre entièrement dans le contexte.
+
 **Ils se complètent :** un skill dit souvent *quand et comment* utiliser des outils, y compris des outils MCP. Par exemple, un skill « rapport client » explique la méthode et s'appuie sur un MCP CRM pour récupérer les données.
+
+---
