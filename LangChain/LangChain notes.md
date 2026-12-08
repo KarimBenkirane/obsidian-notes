@@ -208,3 +208,76 @@ The LLM writes the HTML/React itself (e.g. Claude Artifacts, v0). It's the most 
 - **Same trade-off as agent vs chain:** more freedom for the LLM means less control.
 
 **Frameworks:** LangGraph Generative UI, Vercel AI SDK, CopilotKit, assistant-ui. In Streamlit, map the results to `st.*` components yourself.
+
+---
+## 2. Quand le LLM lit les docstrings
+
+La règle générale : **le LLM ne lit une docstring que si elle est convertie en schéma et envoyée au modèle.** Ça arrive dans trois cas.
+
+| Cas                                                                      | Ce qui est envoyé au LLM                                                                                                                                                               |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tools** (`@tool`, ou un `BaseTool` comme Tavily)                       | la docstring de la fonction devient la **description de l'outil**, et les arguments deviennent son schéma. Le LLM s'en sert pour décider **quand** appeler l'outil et **avec quoi**.   |
+| **Sortie structurée** (`llm.with_structured_output(MaClasse)`)           | la **docstring de la classe** devient la description du schéma, et chaque `Field(description=...)` la description du champ. C'est le cas de `GradeDocuments` et `GradeHallucinations`. |
+| **`bind_tools` avec une classe Pydantic** (`llm.bind_tools([MaClasse])`) | pareil : la classe est traitée comme un outil, avec sa docstring comme description. C'est d'ailleurs ce que fait `with_structured_output` en interne avec certains modèles.            |
+
+**Ce que le LLM ne lit pas :**
+- la docstring d'un **nœud LangGraph** (`retrieve`, `grade_documents`, `generate`...) ;
+- la docstring du **state** (`GraphState`), même si c'est un `BaseModel` ;
+- les docstrings de tes fonctions utilitaires (`format_docs`, `decide_to_generate`...) ;
+- les commentaires `#`, quels qu'ils soient.
+---
+## llms.txt vs llms-full.txt
+
+**llms.txt**
+
+- Fichier Markdown à la racine du site (`/llms.txt`), proposé par Jeremy Howard (Answer.AI) fin 2024.
+- Contient un titre, un court résumé, puis des listes de liens (avec une brève description) vers les pages importantes, souvent en version `.md`.
+- Sert de "plan du site" pour un LLM ou un agent : il lit l'index, puis va chercher uniquement les pages utiles. Ça convient bien aux agents qui naviguent à la demande, par exemple dans un IDE ou un assistant de code.
+
+**llms-full.txt**
+
+- Concatène tout le contenu de la documentation dans un seul fichier, sans avoir à suivre de liens.
+- Les cas d'usage que tu cites sont les bons : le coller dans un modèle à grand context window, le chunker pour du RAG avec un vector store, ou le charger avec du context caching pour réduire coût et latence sur des requêtes répétées.
+
+**Nuances à ajouter**
+
+- **Taille** : `llms-full.txt` peut dépasser plusieurs centaines de milliers de tokens pour une grosse doc, donc il ne rentre pas dans tous les modèles. Pour le RAG, il faut le découper intelligemment, par exemple par section ou par heading.
+- **Fraîcheur** : le contenu doit être régénéré à chaque mise à jour de la doc, sinon il devient obsolète.
+- **Statut** : ce ne sont pas des standards officiels (pas de RFC, pas de norme W3C). `llms.txt` est une proposition communautaire adoptée par un certain nombre d'éditeurs de docs (Anthropic, Cloudflare, Vercel, Mintlify, etc.). `llms-full.txt` est plus une convention de fait, popularisée notamment par Mintlify. Surtout, les gros fournisseurs de LLM n'ont pas confirmé que leurs crawlers les utilisent automatiquement. L'usage réel se fait surtout côté développeurs et agents qu'on configure soi-même.
+---
+Le context caching, c'est stocker le calcul déjà fait sur la partie fixe d'un prompt (par exemple ton `llms-full.txt`) pour ne pas la retraiter à chaque requête.
+
+- **Principe** : le fournisseur garde en mémoire le traitement du préfixe, et ne traite que la nouvelle partie (ta question).
+- **Condition** : le préfixe doit être strictement identique, donc contenu stable en premier, question à la fin.
+- **Gain** : moins cher et plus rapide, mais réponse et qualité identiques.
+- **Limites** : cache temporaire (expire après un délai), et le contenu doit toujours tenir dans la context window.
+----
+## L'essentiel
+
+**mcpdoc** = **une table des matières + un téléchargeur.**
+Le LLM lit la liste des titres de pages (`llms.txt`), **devine** quelle page ouvrir, puis la télécharge **en entier**. Il n'y a pas de recherche.
+
+**Docs by LangChain** (`docs.langchain.com/mcp`) = **un moteur de recherche.**
+Le LLM envoie une **question**, et le serveur renvoie **les passages les plus pertinents** (des extraits de sections, avec leur lien), trouvés dans un index préparé à l'avance.
+
+## Pourquoi la recherche dans le contenu est possible
+
+Parce que **le serveur a fait l'équivalent de ton `ingestion.py` à l'avance** :
+1. **Découpage** : toute la doc est coupée en morceaux, par section.
+2. **Indexation** : chaque morceau est indexé, par embeddings ou mots-clés.
+3. **Recherche** : à chaque question, le serveur cherche les morceaux les plus proches, comme ton `retriever.invoke(question)`.
+
+**C'est un RAG, hébergé par LangChain et exposé sous forme d'outil MCP.**
+
+## Le parallèle avec ton projet
+
+| Étape              | Ton CRAG                     | Docs by LangChain                  | mcpdoc                            |
+| ------------------ | ---------------------------- | ---------------------------------- | --------------------------------- |
+| Préparation        | `ingestion.py` → Chroma      | index de toute la doc              | ❌ rien                            |
+| Recherche          | `retriever.invoke(question)` | `search_docs_by_lang_chain(query)` | ❌ le LLM lit les titres et devine |
+| Ce qui est renvoyé | 4 chunks                     | ~10 extraits avec leur lien        | une page entière                  |
+
+## À retenir en une phrase
+
+> **mcpdoc fait choisir la page au LLM. Le serveur officiel fait trouver les bons passages par un moteur de recherche. C'est la même logique que ton retriever.**
+cau

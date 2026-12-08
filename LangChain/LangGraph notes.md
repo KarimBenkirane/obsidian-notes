@@ -89,3 +89,185 @@ State is one of the most important concepts. It's a **dictionary** holding whate
 - **Persistence:** Built-in, simple functions for saving graph state, which makes apps more robust and fault tolerant and enables a better user experience.
 
 ---
+
+## Reflexion Agent notes:
+Le déroulé exact :
+
+1. **`draft`** : Gemini reçoit ton prompt. Grâce à `bind_tools` + `tool_choice`, il est obligé de répondre sous la forme d'un appel à `AnswerQuestion`. ✅
+2. **L'`AIMessage`** contient `tool_calls=[{name: "AnswerQuestion", args: {answer, reflection, search_queries}, id: "call_…"}]`. ✅
+   - Gemini n'exécute rien. Il écrit seulement une *demande* d'appel. À ce stade, aucun outil n'a tourné.
+3. **Passage à `execute_tools`** : ⚠️ ici, ce n'est pas « l'IA qui voit qu'il y a un tool_call ». C'est l'arête que tu as codée en dur :
+   ```python
+   builder.add_edge("draft", "execute_tools")
+   ```
+   Le graphe va toujours de `draft` à `execute_tools`. Ensuite, le `ToolNode` lit les `tool_calls` du dernier `AIMessage`, trouve l'outil enregistré sous le nom `"AnswerQuestion"` (`execute_query`) et le lance avec `search_queries`. C'est là que le batch Tavily s'exécute. ✅
+4. **Le `ToolMessage`** contient les résultats Tavily, avec `tool_call_id` égal à l'`id` du tool call. ✅
+5. **Ce que tu n'as pas mentionné :** le graphe va ensuite à **`revise`**. Le revisor lit tout l'historique (question, draft, résultats Tavily) et produit un `ReviseAnswer`. Puis `event_loop` décide soit de relancer `execute_tools` → `revise`, soit de s'arrêter (`END`).
+
+Pour retenir : **le LLM choisit quoi appeler et avec quels args. Ton code décide quand l'appel est exécuté.**
+
+---
+# LangGraph : le state en bref
+
+## Le principe
+- Le **state** est un dict partagé par tous les nœuds du graphe.
+- Un nœud **lit** le state, puis **renvoie un dict** avec seulement les clés à modifier.
+- LangGraph **fusionne** ce dict dans le state, **clé par clé**.
+## Lire et écrire
+
+| Format du state | Lire                | Écrire                       |
+| --------------- | ------------------- | ---------------------------- |
+| `TypedDict`     | `state["question"]` | `return {"documents": docs}` |
+| `dataclass`     | `state.question`    | `return {"documents": docs}` |
+| `BaseModel`     | `state.question`    | `return {"documents": docs}` |
+- **L'écriture se fait toujours avec un dict renvoyé par le nœud.**
+- Ne jamais modifier le state directement (`state.documents = ...`, `documents.append(...)`).
+
+Renvoyer plutôt une nouvelle valeur : `return {"documents": documents + [doc]}`.
+- Variante : `return Command(update={...}, goto="noeud")` pour mettre à jour **et** choisir la suite.
+## La règle de mise à jour (sans reducer)
+- **Clé renvoyée** : sa valeur **remplace** l'ancienne (ou la crée si elle n'existait pas).
+- **Clé non renvoyée** : elle **reste la même**.
+## Les reducers
+Un reducer change la façon de fusionner une clé renvoyée. Il se déclare avec `Annotated[type, fonction]`.
+
+| Déclaration                                           | Effet quand la clé est renvoyée                              |
+| ----------------------------------------------------- | ------------------------------------------------------------ |
+| `docs: list[Document]`                                | **remplace** (par défaut)                                    |
+| `docs: Annotated[list[Document], operator.add]`       | **concatène** ancienne + nouvelle                            |
+| `messages: Annotated[list[AnyMessage], add_messages]` | **ajoute** les messages (ou remplace s'ils ont le même `id`) |
+- Deux nœuds en parallèle qui écrivent la même clé **sans reducer** : erreur (`InvalidUpdateError`).
+
+## MessagesState
+
+```python
+class MessagesState(TypedDict):
+messages: Annotated[list[AnyMessage], add_messages]
+```
+
+- Un `TypedDict` avec une seule clé, `messages`, qui **s'accumule**.
+- `return {"messages": [reponse]}` ajoute le message, sans `.append()`.
+- Pour ajouter tes propres clés, en hériter :
+```python
+class State(MessagesState):
+documents: list[Document] # écrasé
+question: str # écrasé
+```
+
+## Garder un historique
+
+| Mécanisme                                | Pendant un run                                         | Entre deux `invoke`                 |
+| ---------------------------------------- | ------------------------------------------------------ | ----------------------------------- |
+| Clé sans reducer                         | ❌ seule la dernière valeur reste                       | ❌                                   |
+| Reducer (`operator.add`, `add_messages`) | ✅ accumule                                             | ❌ sans checkpointer                 |
+| **Checkpointer** + `thread_id`           | ✅                                                      | ✅ (même conversation)               |
+| **Store**                                | ✅                                                      | ✅ (entre conversations différentes) |
+| Trace LangSmith                          | pour **observer** seulement, le graphe ne la relit pas |                                     |
+
+```python
+from langgraph.checkpoint.memory import InMemorySaver
+app = workflow.compile(checkpointer=InMemorySaver())
+config = {"configurable": {"thread_id": "conversation-1"}}
+app.invoke({"messages": [("user", "Salut")]}, config)
+```
+
+- **Reducer** = comment une clé se met à jour **pendant** un run.
+- **Checkpointer** = si le state est conservé **entre** deux runs (mémoire court terme).
+- **Store** = mémoire **long terme**, partagée entre conversations.
+## Choisir le format du state
+
+| Format      | Valeurs par défaut | Validation des types | Quand l'utiliser                              |
+| ----------- | ------------------ | -------------------- | --------------------------------------------- |
+| `TypedDict` | ❌                  | ❌                    | **par défaut** (standard LangGraph)           |
+| `dataclass` | ✅                  | ❌                    | si les valeurs par défaut simplifient le code |
+| `BaseModel` | ✅                  | ✅                    | pour valider des données externes             |
+- Avec `TypedDict`, une clé jamais remplie **n'existe pas** : utiliser `state.get("cle")`,
+ou passer toutes les clés dans `app.invoke(...)`.
+- Avec `BaseModel`, un champ sans valeur par défaut est **obligatoire** dès `app.invoke(...)`.
+## Mon CRAG
+- `GraphState` est un `TypedDict` **sans reducer** : chaque clé renvoyée est écrasée.
+- C'est voulu : `grade_documents` doit **remplacer** la liste par les documents filtrés.
+- Pas de checkpointer : chaque question est **indépendante**, aucun historique n'est gardé.
+---
+## 1. `create_agent` vs deep agents
+
+Ce ne sont pas deux natures d'agent différentes. Un deep agent est un agent `create_agent` auquel on a ajouté des outils et des middlewares prêts à l'emploi.
+
+### `create_agent` : la boucle de base
+C'est le pattern ReAct classique :
+
+```
+        ┌──────────────┐
+input → │    LLM       │ ──(pas de tool call)──→ réponse finale
+        └──────┬───────┘
+               │ tool call
+               ▼
+        ┌──────────────┐
+        │   Tools      │
+        └──────┬───────┘
+               └──────→ retour au LLM
+```
+
+Tu fournis un modèle, des outils, un system prompt et éventuellement des middlewares. Le LLM décide à chaque tour s'il appelle un outil ou s'il répond. Ça marche bien pour des tâches courtes. Sur des tâches longues, ça s'essouffle : le contexte se remplit, l'agent perd le fil et ne planifie pas.
+
+### `create_deep_agent` : la même boucle, mieux équipée
+La librairie `deepagents` appelle `create_agent` en interne et ajoute ce qui fait marcher des agents comme Claude Code, Deep Research ou Manus sur des tâches longues :
+
+| Composant                                                          | Ce que ça apporte                                                                                                                                |
+| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Outil de planning (`write_todos`)                                  | L'agent écrit et met à jour une todo list, ce qui l'aide à garder le cap                                                                         |
+| Système de fichiers (`ls`, `read_file`, `write_file`, `edit_file`) | L'agent stocke de gros résultats dans des fichiers au lieu de les garder dans le contexte, puis les relit quand il en a besoin                   |
+| Sous-agents (outil `task`)                                         | L'agent délègue une sous-tâche à un agent qui a un contexte propre et vierge, et ne récupère que le résultat. Le contexte principal reste propre |
+| System prompt détaillé                                             | Il explique au modèle comment utiliser tout ça                                                                                                   |
+| Middlewares de gestion du contexte                                 | Par exemple la summarization quand la conversation devient trop longue                                                                           |
+
+En résumé : **deep agent = `create_agent` + planning + filesystem + subagents + bon prompt**. Les deux reposent sur la même boucle. La différence, c'est l'outillage qui permet de tenir sur des tâches longues et complexes.
+
+---
+
+## 2. Un graphe LangGraph, est-ce un agent ?
+
+**Pas forcément.** LangGraph est un moteur d'orchestration : des nœuds, des arêtes et un état partagé. Ce que tu construis avec peut être un agent ou non. Tout dépend de **qui contrôle le flux d'exécution**.
+
+### Cas 1 : un workflow, pas un agent
+Tu fixes le chemin à l'avance dans le code :
+
+```
+extraire → résumer → traduire → END
+```
+
+Même si chaque nœud appelle un LLM, le LLM ne décide jamais de la suite. C'est un pipeline déterministe, ce qu'on appelle un workflow.
+
+### Cas 2 : un agent
+Le LLM décide dynamiquement du chemin, en général via une arête conditionnelle qui boucle :
+
+```
+LLM ──(tool call ?)──→ tools ──→ LLM ──→ ... ──→ END
+```
+
+Le nombre d'itérations et les outils appelés ne sont pas connus à l'avance. C'est le modèle qui pilote, donc c'est un agent.
+
+### Le point qui fait le lien
+`create_agent` (et donc aussi `create_deep_agent`) **renvoie un graphe LangGraph compilé** (`CompiledStateGraph`). Un agent est donc un type particulier de graphe : celui qui a la boucle LLM ↔ tools. Tu peux aussi :
+- construire cette boucle toi-même à la main avec `StateGraph`, ce qui revient au même agent avec plus de contrôle ;
+- mettre un agent comme nœud d'un graphe plus grand (subgraph), pour faire du multi-agent ou un workflow qui contient des étapes agentiques.
+
+**Règle simple :** si c'est toi (le code) qui décides de l'étape suivante, c'est un workflow. Si c'est le LLM, c'est un agent. LangGraph sert à construire l'un comme l'autre, et souvent un mélange des deux.
+
+---
+**Un MCP donne des capacités à l'agent. Un skill lui donne un savoir-faire.**
+
+|                      | **MCP**                                                                 | **Skill**                                                                                      |
+| -------------------- | ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| **C'est quoi**       | Un **serveur** qui expose des outils (et des données)                   | Un **dossier** avec un `SKILL.md` : des instructions en markdown, plus des fichiers optionnels |
+| **Ça apporte**       | Des **actions** : interroger une base, envoyer un mail, appeler une API | Une **méthode** : comment faire une revue SQL, rédiger un rapport, suivre une procédure        |
+| **Le modèle voit**   | La définition complète de chaque outil, **à chaque appel**              | Seulement **le nom et la description**, jusqu'à ce qu'il en ait besoin                         |
+| **Activation**       | Le LLM fait un **tool call** vers l'outil                               | Le LLM fait un **`read_file`** sur le `SKILL.md`                                               |
+| **Coût en contexte** | Élevé : beaucoup d'outils remplissent vite la fenêtre                   | Très faible tant que le skill n'est pas utilisé                                                |
+| **Exécution**        | Du code tourne côté serveur                                             | Rien ne s'exécute : c'est du texte que le modèle suit                                          |
+
+**Point commun :** dans les deux cas, c'est **le LLM qui décide** de s'en servir, en lisant des descriptions.
+
+**Pourquoi les skills sont si intéressants :** on peut en avoir des dizaines pour presque rien en contexte, alors que 50 tools MCP remplissent vite la fenêtre. Certains harness, dont Claude Code, chargent d'ailleurs les tools MCP à la demande pour cette raison.
+
+**Ils se complètent :** un skill dit souvent *quand et comment* utiliser des outils, y compris des outils MCP. Par exemple, un skill « rapport client » explique la méthode et s'appuie sur un MCP CRM pour récupérer les données.
